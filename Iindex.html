@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Snake II — Sentient AGI Challenge (fixed)</title>
+<style>
+  body {
+    margin: 0;
+    background: linear-gradient(180deg, #ff85c1, #ffaadf);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    overflow: hidden;
+    font-family: monospace;
+  }
+  canvas {
+    background: transparent;
+    border-radius: 8px;
+    display: block;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.15);
+  }
+  .overlay {
+    margin-bottom: 8px;
+    font-size: 36px;
+    font-weight: 900;
+    color: white;
+    text-shadow: 0 0 8px rgba(255,255,255,0.8);
+    user-select: none;
+    pointer-events: none;
+  }
+  .controls {
+    margin-top: 10px;
+    display: grid;
+    grid-template-columns: 60px 60px 60px;
+    grid-template-rows: 60px 60px;
+    gap: 6px;
+    justify-content: center;
+  }
+  .btn {
+    background: rgba(255,255,255,0.2);
+    border: 2px solid white;
+    border-radius: 8px;
+    font-size: 24px;
+    color: white;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .btn:active { background: rgba(255,255,255,0.4); }
+  .up { grid-column: 2; grid-row: 1; }
+  .left { grid-column: 1; grid-row: 2; }
+  .down { grid-column: 2; grid-row: 2; }
+  .right { grid-column: 3; grid-row: 2; }
+</style>
+</head>
+<body>
+  <div class="overlay">Sentient AGI</div>
+  <canvas id="game" width="600" height="400"></canvas>
+  <div class="controls" aria-hidden="false">
+    <div class="btn up">▲</div>
+    <div class="btn left">◀</div>
+    <div class="btn down">▼</div>
+    <div class="btn right">▶</div>
+  </div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+const cell = 20;
+const cols = canvas.width / cell; // 30
+const rows = canvas.height / cell; // 20
+
+let snake, dir, nextDir, food, bigFood, running, score;
+let startTime, stageCleared;
+
+function reset() {
+  snake = [{x: Math.floor(cols/2), y: Math.floor(rows/2)}];
+  dir = {x:1,y:0}; nextDir = null;
+  score = 0;
+  spawnFood();
+  bigFood = null;
+  running = true;
+  stageCleared = false;
+  startTime = Date.now();
+}
+
+// --- Obstacle geometry helpers (must match drawing logic) ---
+const gapX = Math.floor(cols/2);
+const gapY = Math.floor(rows/2);
+
+function isObstacleCell(x, y) {
+  // top horizontal wall at y=5, from x=5 to x<cols-5, except gapX
+  if (y === 5 && x >= 5 && x < cols - 5 && x !== gapX) return true;
+  // bottom horizontal wall at y=rows-6
+  if (y === rows - 6 && x >= 5 && x < cols - 5 && x !== gapX) return true;
+  // left vertical wall at x=5, from y=5..rows-6, except gapY
+  if (x === 5 && y >= 5 && y < rows - 5 && y !== gapY) return true;
+  // right vertical wall at x=cols-6
+  if (x === cols - 6 && y >= 5 && y < rows - 5 && y !== gapY) return true;
+  return false;
+}
+
+// --- Spawning that avoids obstacle & snake & other food ---
+function spawnFood(){
+  let attempts = 0;
+  while(attempts < 500){
+    attempts++;
+    const fx = Math.floor(Math.random()*cols);
+    const fy = Math.floor(Math.random()*rows);
+    if (isObstacleCell(fx,fy)) continue;
+    if (snake.some(s=>s.x===fx && s.y===fy)) continue;
+    if (bigFood && fx===bigFood.x && fy===bigFood.y) continue;
+    food = {x:fx,y:fy};
+    return;
+  }
+  // fallback (rare): place anywhere not on snake
+  for(let x=0;x<cols;x++){
+    for(let y=0;y<rows;y++){
+      if (!snake.some(s=>s.x===x && s.y===y) && !isObstacleCell(x,y)){
+        food = {x,y}; return;
+      }
+    }
+  }
+  // last resort: place anywhere not on snake
+  for(let x=0;x<cols;x++){
+    for(let y=0;y<rows;y++){
+      if (!snake.some(s=>s.x===x && s.y===y)){ food = {x,y}; return; }
+    }
+  }
+}
+
+function spawnBigFood(){
+  if (bigFood) return;
+  let attempts = 0;
+  while(attempts < 800){
+    attempts++;
+    const fx = Math.floor(Math.random()*cols);
+    const fy = Math.floor(Math.random()*rows);
+    if (isObstacleCell(fx,fy)) continue;
+    if (snake.some(s=>s.x===fx && s.y===fy)) continue;
+    if (food && fx===food.x && fy===food.y) continue;
+    bigFood = {x:fx,y:fy};
+    return;
+  }
+  // give up if can't find spot (unlikely)
+  bigFood = null;
+}
+
+// --- Input handling (keyboard + touch) ---
+function setDir(x,y){
+  if (x === -dir.x && y === -dir.y) return; 
+  nextDir = {x,y};
+}
+
+window.addEventListener("keydown",(e)=>{
+  switch(e.key){
+    case "ArrowUp": case "w": case "W": setDir(0,-1); break;
+    case "ArrowDown": case "s": case "S": setDir(0,1); break;
+    case "ArrowLeft": case "a": case "A": setDir(-1,0); break;
+    case "ArrowRight": case "d": case "D": setDir(1,0); break;
+    case " ": reset(); break;
+  }
+});
+
+const upBtn = document.querySelector('.up');
+const downBtn = document.querySelector('.down');
+const leftBtn = document.querySelector('.left');
+const rightBtn = document.querySelector('.right');
+
+// support touchstart + mousedown for responsiveness
+[['touchstart','touchend'], ['mousedown','mouseup']].forEach(pair=>{
+  upBtn.addEventListener(pair[0], (ev)=>{ ev.preventDefault && ev.preventDefault(); setDir(0,-1); }, {passive:false});
+  downBtn.addEventListener(pair[0], (ev)=>{ ev.preventDefault && ev.preventDefault(); setDir(0,1); }, {passive:false});
+  leftBtn.addEventListener(pair[0], (ev)=>{ ev.preventDefault && ev.preventDefault(); setDir(-1,0); }, {passive:false});
+  rightBtn.addEventListener(pair[0], (ev)=>{ ev.preventDefault && ev.preventDefault(); setDir(1,0); }, {passive:false});
+});
+
+// --- Obstacle drawing & hit detection (same geometry) ---
+function drawObstacle(){
+  ctx.fillStyle = "#d81b60";
+  for(let x=5; x<cols-5; x++){
+    if(x === gapX) continue;
+    ctx.fillRect(x*cell, 5*cell, cell, cell);
+    ctx.fillRect(x*cell, (rows-6)*cell, cell, cell);
+  }
+  for(let y=6; y<rows-6; y++){
+    if(y === gapY) continue;
+    ctx.fillRect(5*cell, y*cell, cell, cell);
+    ctx.fillRect((cols-6)*cell, y*cell, cell, cell);
+  }
+}
+
+function hitObstacle(head){
+  return isObstacleCell(head.x, head.y);
+}
+
+// --- Game logic ---
+function tick(){
+  if (nextDir){ dir = nextDir; nextDir = null; }
+  let head = {
+    x: (snake[0].x + dir.x + cols) % cols,
+    y: (snake[0].y + dir.y + rows) % rows
+  };
+
+  // collision tests
+  if (snake.some(s=>s.x===head.x && s.y===head.y) || hitObstacle(head)){
+    running = false;
+    setTimeout(()=> alert("Game Over — Score: " + score + ". Press SPACE to restart."), 50);
+    return;
+  }
+
+  snake.unshift(head);
+
+  if (food && head.x === food.x && head.y === food.y){
+    score++;
+    spawnFood();
+    if (score >= 15 && !bigFood) spawnBigFood();
+  } else if (bigFood && head.x === bigFood.x && head.y === bigFood.y){
+    score += 5; // big food worth 5
+    bigFood = null;
+  } else {
+    snake.pop();
+  }
+
+  // Timer check for 2-minute stage
+  const elapsed = Math.floor((Date.now() - startTime)/1000);
+  if (elapsed >= 120 && !stageCleared){
+    running = false;
+    if (score >= 100){
+      stageCleared = true;
+      setTimeout(()=> alert("Stage Cleared! Score: " + score), 50);
+    } else {
+      setTimeout(()=> alert("Time Up! Score: " + score + ". You needed 100+ to pass. Press SPACE to retry."), 50);
+    }
+  }
+}
+
+function draw(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  // Draw obstacle first (so food won't be inside)
+  drawObstacle();
+
+  // Draw food
+  if (food){
+    ctx.fillStyle = "#fff200";
+    ctx.fillRect(food.x*cell+3, food.y*cell+3, cell-6, cell-6);
+  }
+
+  // Draw big food (bigger visual)
+  if (bigFood){
+    ctx.fillStyle = "#00e676";
+    // outer
+    ctx.fillRect(bigFood.x*cell+0, bigFood.y*cell+0, cell, cell);
+    // inner highlight
+    ctx.fillStyle = "#b9ffcc";
+    ctx.fillRect(bigFood.x*cell+4, bigFood.y*cell+4, cell-8, cell-8);
+  }
+
+  // Draw snake
+  for(let i=0;i<snake.length;i++){
+    ctx.fillStyle = i===0 ? "#ffffff" : "#f06292";
+    ctx.fillRect(snake[i].x*cell+1, snake[i].y*cell+1, cell-2, cell-2);
+  }
+
+  // HUD (score + time)
+  ctx.fillStyle = "white";
+  ctx.font = "16px monospace";
+  ctx.fillText("Score: " + score, 10, 20);
+  const elapsed = Math.floor((Date.now() - startTime)/1000);
+  const remaining = Math.max(0, 120 - elapsed);
+  ctx.fillText("Time: " + remaining + "s", canvas.width - 110, 20);
+
+  // If stage cleared show message
+  if (stageCleared){
+    ctx.fillStyle = "rgba(255,255,255,0.12)";
+    ctx.fillRect(40, canvas.height/2 - 40, canvas.width - 80, 80);
+    ctx.fillStyle = "#fff";
+    ctx.font = "20px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("STAGE CLEARED", canvas.width/2, canvas.height/2 + 8);
+    ctx.textAlign = "start";
+  }
+}
+
+function loop(){
+  if (running){
+    tick();
+    draw();
+  }
+  setTimeout(loop, 120);
+}
+
+// start
+reset();
+loop();
+</script>
+</body>
+</html>
